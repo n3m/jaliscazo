@@ -8,7 +8,7 @@ export default function Home() {
           EN VIVO
         </span>
         <span className="text-sm font-semibold sm:text-base">
-          Jalisco: Código Rojo — Alerta por la muerte de &ldquo;El Mencho&rdquo;
+          Jalisco: Alerta Roja tras la detención de &ldquo;El Jardinero&rdquo;
         </span>
       </div>
       <div className="flex-1 min-h-0">
