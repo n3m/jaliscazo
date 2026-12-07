@@ -3,6 +3,25 @@ import { db } from "@/db";
 import { reports, votes, messages, sources } from "@/db/schema";
 import { eq, and, ne, gte, lte, sql, count } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
+import {
+  isFingerprint,
+  isLatitude,
+  isLongitude,
+  parseHttpUrl,
+  readJsonObject,
+  MAX_DESCRIPTION_LENGTH,
+} from "@/lib/validation";
+
+const REPORT_TYPES = [
+  "armed_confrontation",
+  "road_blockade",
+  "cartel_activity",
+  "building_fire",
+  "looting",
+  "general_danger",
+  "criminal_activity",
+] as const;
+type ReportType = (typeof REPORT_TYPES)[number];
 
 const EXPIRY_HOURS = 4;
 
@@ -26,6 +45,10 @@ export async function GET(request: NextRequest) {
   const conditions = [];
 
   if (swLat && swLng && neLat && neLng) {
+    // Bounds reach a numeric column: reject non-numbers instead of a DB error
+    if (![swLat, swLng, neLat, neLng].every((v) => Number.isFinite(Number(v)))) {
+      return NextResponse.json({ error: "Invalid bounds" }, { status: 400 });
+    }
     conditions.push(gte(reports.latitude, swLat));
     conditions.push(lte(reports.latitude, neLat));
     conditions.push(gte(reports.longitude, swLng));
@@ -102,21 +125,62 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
-  const { type, latitude, longitude, description, source_url, creator_fingerprint } = body;
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
 
-  if (!type || !latitude || !longitude) {
+  const { latitude, longitude } = body;
+
+  if (!body.type || latitude === undefined || longitude === undefined) {
     return NextResponse.json(
       { error: "type, latitude, and longitude are required" },
       { status: 400 }
     );
   }
 
-  if (!["armed_confrontation", "road_blockade", "cartel_activity", "building_fire", "looting", "general_danger", "criminal_activity"].includes(type)) {
+  if (!REPORT_TYPES.includes(body.type as ReportType)) {
     return NextResponse.json(
       { error: "Invalid report type" },
       { status: 400 }
     );
+  }
+  const type = body.type as ReportType;
+
+  if (!isLatitude(latitude) || !isLongitude(longitude)) {
+    return NextResponse.json(
+      { error: "Invalid coordinates" },
+      { status: 400 }
+    );
+  }
+
+  let description: string | null = null;
+  if (body.description) {
+    if (
+      typeof body.description !== "string" ||
+      body.description.length > MAX_DESCRIPTION_LENGTH
+    ) {
+      return NextResponse.json(
+        { error: `description must be ${MAX_DESCRIPTION_LENGTH} characters or less` },
+        { status: 400 }
+      );
+    }
+    description = body.description;
+  }
+
+  // Only http(s) links: javascript:/data: URLs would run in the viewer's browser.
+  // The link is optional, so a bad one is dropped instead of rejecting the report.
+  const source_url = parseHttpUrl(body.source_url);
+
+  let creator_fingerprint: string | null = null;
+  if (body.creator_fingerprint) {
+    if (!isFingerprint(body.creator_fingerprint)) {
+      return NextResponse.json(
+        { error: "Invalid creator_fingerprint" },
+        { status: 400 }
+      );
+    }
+    creator_fingerprint = body.creator_fingerprint;
   }
 
   const [report] = await db
@@ -125,9 +189,9 @@ export async function POST(request: NextRequest) {
       type,
       latitude: latitude.toString(),
       longitude: longitude.toString(),
-      description: description || null,
-      sourceUrl: source_url || null,
-      creatorFingerprint: creator_fingerprint || null,
+      description,
+      sourceUrl: source_url,
+      creatorFingerprint: creator_fingerprint,
       status: "unconfirmed",
     })
     .returning();
@@ -156,7 +220,7 @@ export async function POST(request: NextRequest) {
       confirmCount: 0,
       denyCount: 0,
       messageCount: 0,
-      sourceCount: source_url ? 1 : 0,
+      sourceCount: source_url && creator_fingerprint ? 1 : 0,
     },
     { status: 201 }
   );

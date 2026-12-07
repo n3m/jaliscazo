@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminPassword } from "@/lib/admin";
+import { readJsonObject } from "@/lib/validation";
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
-  const { password } = body;
+  const body = await readJsonObject(request);
 
-  if (!password || password !== process.env.ADMIN_PASSWORD) {
+  if (!body || !isAdminPassword(body.password)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

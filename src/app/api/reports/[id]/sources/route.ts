@@ -2,12 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { reports, sources } from "@/db/schema";
 import { eq, asc } from "drizzle-orm";
+import {
+  isUuid,
+  isFingerprint,
+  parseHttpUrl,
+  readJsonObject,
+} from "@/lib/validation";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  }
 
   const reportSources = await db
     .select()
@@ -30,26 +39,34 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const body = await request.json();
-  const { url, added_by_fingerprint } = body;
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  }
 
-  if (!url) {
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const { added_by_fingerprint } = body;
+
+  if (!body.url) {
     return NextResponse.json(
       { error: "url is required" },
       { status: 400 }
     );
   }
 
-  try {
-    new URL(url);
-  } catch {
+  // Only http(s) links: javascript:/data: URLs would run in the viewer's browser
+  const url = parseHttpUrl(body.url);
+  if (!url) {
     return NextResponse.json(
       { error: "Invalid URL" },
       { status: 400 }
     );
   }
 
-  if (!added_by_fingerprint) {
+  if (!isFingerprint(added_by_fingerprint)) {
     return NextResponse.json(
       { error: "added_by_fingerprint is required" },
       { status: 400 }

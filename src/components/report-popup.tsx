@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import type { Report, Message, Source } from "@/types";
 import { getFingerprint } from "@/lib/fingerprint";
+import { parseHttpUrl } from "@/lib/validation";
 import { useAdmin } from "./admin-context";
 
 interface ReportPopupProps {
@@ -483,9 +484,9 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
                 )}
 
                 {/* Source link (legacy) */}
-                {report.sourceUrl && (
+                {parseHttpUrl(report.sourceUrl) && (
                   <a
-                    href={report.sourceUrl}
+                    href={report.sourceUrl ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={`inline-flex items-center gap-1.5 font-mono text-sm mb-4 ${config.link}`}
@@ -809,13 +810,13 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
                     return (
                       <a
                         key={source.id}
-                        href={source.url}
+                        href={parseHttpUrl(source.url) ?? undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-3 p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 transition-all group"
                       >
                         <img
-                          src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
+                          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`}
                           alt=""
                           className="w-4 h-4 shrink-0"
                         />

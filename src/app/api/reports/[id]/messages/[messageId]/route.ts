@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { verifyAdmin } from "@/lib/admin";
+import { isUuid } from "@/lib/validation";
 
 export async function DELETE(
   request: NextRequest,
@@ -12,6 +13,10 @@ export async function DELETE(
   if (unauthorized) return unauthorized;
 
   const { messageId } = await params;
+
+  if (!isUuid(messageId)) {
+    return NextResponse.json({ error: "Message not found" }, { status: 404 });
+  }
 
   const [message] = await db
     .select()

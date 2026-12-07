@@ -2,12 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { reports, messages } from "@/db/schema";
 import { eq, and, gt, sql } from "drizzle-orm";
+import {
+  isUuid,
+  isFingerprint,
+  readJsonObject,
+  MAX_MESSAGE_LENGTH,
+} from "@/lib/validation";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  }
+
   const searchParams = request.nextUrl.searchParams;
   const since = searchParams.get("since");
 
@@ -25,7 +35,11 @@ export async function GET(
   const conditions = [eq(messages.reportId, id)];
 
   if (since) {
-    conditions.push(gt(messages.createdAt, new Date(since)));
+    const sinceDate = new Date(since);
+    if (isNaN(sinceDate.getTime())) {
+      return NextResponse.json({ error: "Invalid since" }, { status: 400 });
+    }
+    conditions.push(gt(messages.createdAt, sinceDate));
   }
 
   const result = await db
@@ -52,18 +66,27 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const body = await request.json();
-  const { content, sender_fingerprint } = body;
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  }
+
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const { sender_fingerprint } = body;
+  const content = typeof body.content === "string" ? body.content.trim() : "";
 
   // Validation
-  if (!content || !sender_fingerprint) {
+  if (!content || !isFingerprint(sender_fingerprint)) {
     return NextResponse.json(
       { error: "content and sender_fingerprint are required" },
       { status: 400 }
     );
   }
 
-  if (content.length > 280) {
+  if (content.length > MAX_MESSAGE_LENGTH) {
     return NextResponse.json(
       { error: "content must be 280 characters or less" },
       { status: 400 }

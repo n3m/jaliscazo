@@ -3,23 +3,33 @@ import { db } from "@/db";
 import { reports, votes, messages, sources } from "@/db/schema";
 import { eq, and, count } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
+import { isUuid, isFingerprint, readJsonObject } from "@/lib/validation";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const body = await request.json();
-  const { vote_type, voter_fingerprint } = body;
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  }
 
-  if (!vote_type || !voter_fingerprint) {
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const { voter_fingerprint } = body;
+  const vote_type = body.vote_type;
+
+  if (!vote_type || !isFingerprint(voter_fingerprint)) {
     return NextResponse.json(
       { error: "vote_type and voter_fingerprint are required" },
       { status: 400 }
     );
   }
 
-  if (!["confirm", "deny"].includes(vote_type)) {
+  if (vote_type !== "confirm" && vote_type !== "deny") {
     return NextResponse.json(
       { error: "vote_type must be confirm or deny" },
       { status: 400 }

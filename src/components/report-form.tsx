@@ -58,6 +58,10 @@ export function ReportForm({
     setSubmitting(true);
 
     try {
+      // Accept links typed without a scheme (e.g. "x.com/...")
+      const link = sourceUrl.trim();
+      const normalizedLink =
+        link && !/^https?:\/\//i.test(link) ? `https://${link}` : link;
       const fingerprint = await getFingerprint();
       const res = await fetch("/api/reports", {
         method: "POST",
@@ -67,7 +71,7 @@ export function ReportForm({
           latitude,
           longitude,
           description: description || undefined,
-          source_url: sourceUrl || undefined,
+          source_url: normalizedLink || undefined,
           creator_fingerprint: fingerprint,
         }),
       });
@@ -288,6 +292,7 @@ export function ReportForm({
               onChange={(e) => setDescription(e.target.value)}
               placeholder="&iquest;Qu&eacute; est&aacute; pasando?"
               rows={2}
+              maxLength={1000}
               className="w-full bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-2 font-mono text-base text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-500 resize-none"
             />
           </div>
