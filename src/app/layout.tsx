@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Barlow_Condensed, Share_Tech_Mono } from "next/font/google";
 import Script from "next/script";
+import { headers } from "next/headers";
 import { ThemeProvider } from "@/components/theme-context";
 import "./globals.css";
 import "leaflet/dist/leaflet.css";
@@ -36,11 +37,15 @@ export const viewport: Viewport = {
   userScalable: false,
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Per-request CSP nonce set in src/proxy.ts. Reading it also makes the page
+  // render per request, which nonces require.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+
   return (
     <html lang="es" suppressHydrationWarning>
       <body
@@ -54,6 +59,7 @@ export default function RootLayout({
             src={process.env.NEXT_PUBLIC_UMAMI_URL}
             data-website-id={process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID}
             strategy="afterInteractive"
+            nonce={nonce}
           />
         )}
       </body>

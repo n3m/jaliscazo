@@ -4,31 +4,42 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 
 interface AdminContextValue {
   isAdmin: boolean;
-  password: string | null;
   login: (password: string) => Promise<boolean>;
   logout: () => void;
+  /** Call when an admin request returns 401: the session ended on the server. */
+  sessionExpired: () => void;
 }
 
 const AdminContext = createContext<AdminContextValue>({
   isAdmin: false,
-  password: null,
   login: async () => false,
   logout: () => {},
+  sessionExpired: () => {},
 });
 
 export function useAdmin() {
   return useContext(AdminContext);
 }
 
+// The session lives in an httpOnly cookie set by the server. The password is
+// never kept in the browser.
 export function AdminProvider({ children }: { children: ReactNode }) {
-  const [password, setPassword] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
-  // Restore from sessionStorage on mount
+  // Restore the session state on mount
   useEffect(() => {
-    const stored = sessionStorage.getItem("jaliscazo_admin_pw");
-    if (stored) {
-      setPassword(stored);
-    }
+    let cancelled = false;
+    fetch("/api/admin/auth")
+      .then((res) => (res.ok ? res.json() : { isAdmin: false }))
+      .then((data) => {
+        if (!cancelled) setIsAdmin(data.isAdmin === true);
+      })
+      .catch(() => {});
+    // Remove the password stored by earlier versions
+    sessionStorage.removeItem("jaliscazo_admin_pw");
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const login = useCallback(async (pw: string): Promise<boolean> => {
@@ -38,24 +49,22 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: pw }),
       });
-      if (res.ok) {
-        setPassword(pw);
-        sessionStorage.setItem("jaliscazo_admin_pw", pw);
-        return true;
-      }
-      return false;
+      setIsAdmin(res.ok);
+      return res.ok;
     } catch {
       return false;
     }
   }, []);
 
   const logout = useCallback(() => {
-    setPassword(null);
-    sessionStorage.removeItem("jaliscazo_admin_pw");
+    setIsAdmin(false);
+    fetch("/api/admin/auth", { method: "DELETE" }).catch(() => {});
   }, []);
 
+  const sessionExpired = useCallback(() => setIsAdmin(false), []);
+
   return (
-    <AdminContext.Provider value={{ isAdmin: !!password, password, login, logout }}>
+    <AdminContext.Provider value={{ isAdmin, login, logout, sessionExpired }}>
       {children}
     </AdminContext.Provider>
   );

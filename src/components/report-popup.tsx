@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import type { Report, Message, Source } from "@/types";
 import { getFingerprint } from "@/lib/fingerprint";
+import { parseHttpUrl } from "@/lib/validation";
 import { useAdmin } from "./admin-context";
 
 interface ReportPopupProps {
@@ -51,7 +52,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
   const [hasVoted, setHasVoted] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
-  const { isAdmin, password } = useAdmin();
+  const { isAdmin, sessionExpired } = useAdmin();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -188,6 +189,15 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           const updated = await res.json();
           setHasVoted(true);
           onVoteSuccess(updated);
+        } else if (res.status === 429) {
+          const body = await res.json().catch(() => null);
+          setVoteError(
+            body?.code === "network_voted"
+              ? "Ya se registró un voto desde tu red para este reporte."
+              : "Demasiados votos. Espera un minuto e intenta de nuevo."
+          );
+        } else {
+          setVoteError("Error al votar");
         }
       } catch {
         setVoteError("Error al votar");
@@ -204,11 +214,13 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     try {
       const res = await fetch(`/api/reports/${report.id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${password}` },
       });
       if (res.ok) {
         onReportDeleted?.(report.id);
         handleClose();
+      } else if (res.status === 401) {
+        sessionExpired();
+        setAdminError("La sesión de admin expiró. Inicia sesión de nuevo.");
       } else {
         setAdminError("Error al eliminar");
       }
@@ -217,7 +229,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, password, onReportDeleted, handleClose]);
+  }, [report.id, onReportDeleted, handleClose, sessionExpired]);
 
   const handleSaveEdit = useCallback(async () => {
     setSaving(true);
@@ -225,10 +237,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     try {
       const res = await fetch(`/api/reports/${report.id}`, {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${password}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: editForm.type,
           status: editForm.status,
@@ -242,6 +251,10 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         const updated = await res.json();
         onReportUpdated?.(updated);
         setEditing(false);
+      } else if (res.status === 401) {
+        sessionExpired();
+        setEditing(false);
+        setAdminError("La sesión de admin expiró. Inicia sesión de nuevo.");
       } else {
         setAdminError("Error al guardar");
       }
@@ -250,7 +263,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, password, editForm, onReportUpdated]);
+  }, [report.id, editForm, onReportUpdated, sessionExpired]);
 
   const handleSendMessage = useCallback(async () => {
     if (!chatInput.trim() || sendingMessage || chatCooldown > 0) return;
@@ -292,26 +305,25 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           `/api/reports/${report.id}/messages/${messageId}`,
           {
             method: "DELETE",
-            headers: { Authorization: `Bearer ${password}` },
           }
         );
         if (res.ok) {
           setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+        } else if (res.status === 401) {
+          sessionExpired();
         }
       } catch {
         // silent
       }
     },
-    [report.id, password]
+    [report.id, sessionExpired]
   );
 
   const handleAddSource = useCallback(async () => {
     if (!sourceInput.trim() || addingSource) return;
     setSourceError(null);
 
-    try {
-      new URL(sourceInput.trim());
-    } catch {
+    if (!parseHttpUrl(sourceInput)) {
       setSourceError("URL no válida");
       return;
     }
@@ -332,6 +344,8 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         const source: Source = await res.json();
         setReportSources((prev) => [...prev, source]);
         setSourceInput("");
+      } else if (res.status === 429) {
+        setSourceError("Demasiados intentos. Espera unos minutos.");
       } else {
         setSourceError("Error al agregar fuente");
       }
@@ -483,9 +497,9 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
                 )}
 
                 {/* Source link (legacy) */}
-                {report.sourceUrl && (
+                {parseHttpUrl(report.sourceUrl) && (
                   <a
-                    href={report.sourceUrl}
+                    href={report.sourceUrl ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={`inline-flex items-center gap-1.5 font-mono text-sm mb-4 ${config.link}`}
@@ -809,13 +823,13 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
                     return (
                       <a
                         key={source.id}
-                        href={source.url}
+                        href={parseHttpUrl(source.url) ?? undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-3 p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 transition-all group"
                       >
                         <img
-                          src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
+                          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`}
                           alt=""
                           className="w-4 h-4 shrink-0"
                         />

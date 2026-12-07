@@ -1,123 +1,204 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { reports, votes, messages, sources } from "@/db/schema";
-import { eq, and, ne, gte, lte, sql, count } from "drizzle-orm";
+import { and, gte, lte, desc, inArray, count, sql } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
+import {
+  isFingerprint,
+  isLatitude,
+  isLongitude,
+  parseHttpUrl,
+  readJsonObject,
+  MAX_DESCRIPTION_LENGTH,
+} from "@/lib/validation";
+import { effectiveStatus, EXPIRY_HOURS } from "@/lib/report-status";
+import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
-const EXPIRY_HOURS = 4;
+const REPORT_TYPES = [
+  "armed_confrontation",
+  "road_blockade",
+  "cartel_activity",
+  "building_fire",
+  "looting",
+  "general_danger",
+  "criminal_activity",
+] as const;
+type ReportType = (typeof REPORT_TYPES)[number];
+
+// Upper bound on one response. Active reports come first, so only expired
+// history is dropped when there are more; X-Reports-Truncated tells the client.
+const MAX_REPORTS = 1000;
 
 export async function GET(request: NextRequest) {
+  const limited = rateLimit(`list:${getClientIp(request)}`, 600, 60 * 1000);
+  if (limited) return tooManyRequests(limited);
+
   const searchParams = request.nextUrl.searchParams;
   const swLat = searchParams.get("swLat");
   const swLng = searchParams.get("swLng");
   const neLat = searchParams.get("neLat");
   const neLng = searchParams.get("neLng");
 
-  // Expire old reports
-  const expiryTime = new Date(Date.now() - EXPIRY_HOURS * 60 * 60 * 1000);
-  await db
-    .update(reports)
-    .set({ status: "expired" })
-    .where(
-      and(ne(reports.status, "expired"), lte(reports.lastActivityAt, expiryTime))
-    );
-
   // Build conditions
   const conditions = [];
 
   if (swLat && swLng && neLat && neLng) {
+    // Bounds reach a numeric column: reject non-numbers instead of a DB error
+    if (![swLat, swLng, neLat, neLng].every((v) => /^-?\d{1,3}(\.\d{1,10})?$/.test(v))) {
+      return NextResponse.json({ error: "Invalid bounds" }, { status: 400 });
+    }
     conditions.push(gte(reports.latitude, swLat));
     conditions.push(lte(reports.latitude, neLat));
     conditions.push(gte(reports.longitude, swLng));
     conditions.push(lte(reports.longitude, neLng));
   }
 
+  // This handler only reads. Expiry and vote-based status are derived per
+  // report (see effectiveStatus) instead of being written back on every poll.
   const allReports = await db
     .select()
     .from(reports)
-    .where(conditions.length > 0 ? and(...conditions) : undefined);
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(
+      desc(
+        sql`(${reports.status} <> 'expired' and ${reports.lastActivityAt} > now() - make_interval(hours => ${EXPIRY_HOURS}))`
+      ),
+      desc(reports.lastActivityAt)
+    )
+    .limit(MAX_REPORTS + 1);
 
-  // For each report, get votes and compute score
-  const result = await Promise.all(
-    allReports.map(async (report) => {
-      const reportVotes = await db
-        .select()
-        .from(votes)
-        .where(eq(votes.reportId, report.id));
+  const truncated = allReports.length > MAX_REPORTS;
+  if (truncated) allReports.length = MAX_REPORTS;
 
-      const { score, status } = computeScore(
-        reportVotes.map((v) => ({
-          voteType: v.voteType,
-          createdAt: v.createdAt,
-        }))
-      );
+  if (allReports.length === 0) {
+    return NextResponse.json([]);
+  }
 
-      // Update status in DB if it changed (skip admin-locked reports)
-      if (status !== report.status && report.status !== "expired" && !report.adminLockedAt) {
-        await db
-          .update(reports)
-          .set({ status })
-          .where(eq(reports.id, report.id));
-      }
+  // One query per table for the whole page, instead of three per report
+  const ids = allReports.map((r) => r.id);
+  const [allVotes, messageCounts, sourceCounts] = await Promise.all([
+    db
+      .select({
+        reportId: votes.reportId,
+        voteType: votes.voteType,
+        createdAt: votes.createdAt,
+      })
+      .from(votes)
+      .where(inArray(votes.reportId, ids)),
+    db
+      .select({ reportId: messages.reportId, count: count() })
+      .from(messages)
+      .where(inArray(messages.reportId, ids))
+      .groupBy(messages.reportId),
+    db
+      .select({ reportId: sources.reportId, count: count() })
+      .from(sources)
+      .where(inArray(sources.reportId, ids))
+      .groupBy(sources.reportId),
+  ]);
 
-      const effectiveStatus = report.adminLockedAt ? report.status : status;
+  const votesByReport = new Map<string, typeof allVotes>();
+  for (const vote of allVotes) {
+    const list = votesByReport.get(vote.reportId);
+    if (list) list.push(vote);
+    else votesByReport.set(vote.reportId, [vote]);
+  }
+  const messageCountByReport = new Map(messageCounts.map((r) => [r.reportId, r.count]));
+  const sourceCountByReport = new Map(sourceCounts.map((r) => [r.reportId, r.count]));
 
-      const confirmCount = reportVotes.filter(
-        (v) => v.voteType === "confirm"
-      ).length;
-      const denyCount = reportVotes.filter(
-        (v) => v.voteType === "deny"
-      ).length;
+  const now = Date.now();
+  const result = allReports.map((report) => {
+    const reportVotes = votesByReport.get(report.id) ?? [];
+    const { score, status } = computeScore(reportVotes);
 
-      const [{ count: msgCount }] = await db
-        .select({ count: count() })
-        .from(messages)
-        .where(eq(messages.reportId, report.id));
+    return {
+      id: report.id,
+      type: report.type,
+      latitude: parseFloat(report.latitude),
+      longitude: parseFloat(report.longitude),
+      description: report.description,
+      sourceUrl: report.sourceUrl,
+      status: effectiveStatus(report, status, now),
+      createdAt: report.createdAt.toISOString(),
+      lastActivityAt: report.lastActivityAt.toISOString(),
+      score,
+      confirmCount: reportVotes.filter((v) => v.voteType === "confirm").length,
+      denyCount: reportVotes.filter((v) => v.voteType === "deny").length,
+      messageCount: messageCountByReport.get(report.id) ?? 0,
+      sourceCount: sourceCountByReport.get(report.id) ?? 0,
+    };
+  });
 
-      const [{ count: srcCount }] = await db
-        .select({ count: count() })
-        .from(sources)
-        .where(eq(sources.reportId, report.id));
-
-      return {
-        id: report.id,
-        type: report.type,
-        latitude: parseFloat(report.latitude),
-        longitude: parseFloat(report.longitude),
-        description: report.description,
-        sourceUrl: report.sourceUrl,
-        status: effectiveStatus,
-        createdAt: report.createdAt.toISOString(),
-        lastActivityAt: report.lastActivityAt.toISOString(),
-        score,
-        confirmCount,
-        denyCount,
-        messageCount: msgCount,
-        sourceCount: srcCount,
-      };
-    })
+  return NextResponse.json(
+    result,
+    truncated ? { headers: { "X-Reports-Truncated": "true" } } : undefined
   );
-
-  return NextResponse.json(result);
 }
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
-  const { type, latitude, longitude, description, source_url, creator_fingerprint } = body;
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
 
-  if (!type || !latitude || !longitude) {
+  const { latitude, longitude } = body;
+
+  if (!body.type || latitude === undefined || longitude === undefined) {
     return NextResponse.json(
       { error: "type, latitude, and longitude are required" },
       { status: 400 }
     );
   }
 
-  if (!["armed_confrontation", "road_blockade", "cartel_activity", "building_fire", "looting", "general_danger", "criminal_activity"].includes(type)) {
+  if (!REPORT_TYPES.includes(body.type as ReportType)) {
     return NextResponse.json(
       { error: "Invalid report type" },
       { status: 400 }
     );
   }
+  const type = body.type as ReportType;
+
+  if (!isLatitude(latitude) || !isLongitude(longitude)) {
+    return NextResponse.json(
+      { error: "Invalid coordinates" },
+      { status: 400 }
+    );
+  }
+
+  let description: string | null = null;
+  if (body.description) {
+    if (
+      typeof body.description !== "string" ||
+      body.description.length > MAX_DESCRIPTION_LENGTH
+    ) {
+      return NextResponse.json(
+        { error: `description must be ${MAX_DESCRIPTION_LENGTH} characters or less` },
+        { status: 400 }
+      );
+    }
+    description = body.description;
+  }
+
+  // Only http(s) links: javascript:/data: URLs would run in the viewer's browser.
+  // The link is optional, so a bad one is dropped instead of rejecting the report.
+  const source_url = parseHttpUrl(body.source_url);
+
+  let creator_fingerprint: string | null = null;
+  if (body.creator_fingerprint) {
+    if (!isFingerprint(body.creator_fingerprint)) {
+      return NextResponse.json(
+        { error: "Invalid creator_fingerprint" },
+        { status: 400 }
+      );
+    }
+    creator_fingerprint = body.creator_fingerprint;
+  }
+
+  // Per address only, and generous: mobile carriers share addresses between
+  // many users. Fingerprints are not limited on their own because they are
+  // neither unique per device nor required.
+  const limited = rateLimit(`report:${getClientIp(request)}`, 20, 10 * 60 * 1000);
+  if (limited) return tooManyRequests(limited);
 
   const [report] = await db
     .insert(reports)
@@ -125,9 +206,9 @@ export async function POST(request: NextRequest) {
       type,
       latitude: latitude.toString(),
       longitude: longitude.toString(),
-      description: description || null,
-      sourceUrl: source_url || null,
-      creatorFingerprint: creator_fingerprint || null,
+      description,
+      sourceUrl: source_url,
+      creatorFingerprint: creator_fingerprint,
       status: "unconfirmed",
     })
     .returning();
@@ -156,7 +237,7 @@ export async function POST(request: NextRequest) {
       confirmCount: 0,
       denyCount: 0,
       messageCount: 0,
-      sourceCount: source_url ? 1 : 0,
+      sourceCount: source_url && creator_fingerprint ? 1 : 0,
     },
     { status: 201 }
   );
