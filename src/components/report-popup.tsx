@@ -52,7 +52,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
   const [hasVoted, setHasVoted] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
-  const { isAdmin, password } = useAdmin();
+  const { isAdmin } = useAdmin();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -189,6 +189,10 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           const updated = await res.json();
           setHasVoted(true);
           onVoteSuccess(updated);
+        } else if (res.status === 429) {
+          setVoteError("Demasiados votos desde tu red. Intenta más tarde.");
+        } else {
+          setVoteError("Error al votar");
         }
       } catch {
         setVoteError("Error al votar");
@@ -205,7 +209,6 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     try {
       const res = await fetch(`/api/reports/${report.id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${password}` },
       });
       if (res.ok) {
         onReportDeleted?.(report.id);
@@ -218,7 +221,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, password, onReportDeleted, handleClose]);
+  }, [report.id, onReportDeleted, handleClose]);
 
   const handleSaveEdit = useCallback(async () => {
     setSaving(true);
@@ -226,10 +229,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     try {
       const res = await fetch(`/api/reports/${report.id}`, {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${password}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: editForm.type,
           status: editForm.status,
@@ -251,7 +251,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, password, editForm, onReportUpdated]);
+  }, [report.id, editForm, onReportUpdated]);
 
   const handleSendMessage = useCallback(async () => {
     if (!chatInput.trim() || sendingMessage || chatCooldown > 0) return;
@@ -293,7 +293,6 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           `/api/reports/${report.id}/messages/${messageId}`,
           {
             method: "DELETE",
-            headers: { Authorization: `Bearer ${password}` },
           }
         );
         if (res.ok) {
@@ -303,7 +302,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         // silent
       }
     },
-    [report.id, password]
+    [report.id]
   );
 
   const handleAddSource = useCallback(async () => {
@@ -333,6 +332,8 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         const source: Source = await res.json();
         setReportSources((prev) => [...prev, source]);
         setSourceInput("");
+      } else if (res.status === 429) {
+        setSourceError("Demasiados intentos. Espera unos minutos.");
       } else {
         setSourceError("Error al agregar fuente");
       }
