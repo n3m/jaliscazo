@@ -77,7 +77,7 @@ src/
 
 ## Database
 
-Four tables: `reports`, `votes`, `messages`, `sources`. Enums: `report_type` (7 types including `looting`, `general_danger`, `criminal_activity`), `report_status`, `vote_type`. Reports have `adminLockedAt` and `creatorFingerprint` fields. See `src/db/schema.ts` for full schema. Migrations live in `drizzle/`.
+Four tables: `reports`, `votes`, `messages`, `sources`. Enums: `report_type` (7 types including `looting`, `general_danger`, `criminal_activity`), `report_status`, `vote_type`. Reports have `adminLockedAt` and `creatorFingerprint` fields. See `src/db/schema.ts` for full schema. Migrations live in `drizzle/`. The Docker image applies pending migrations at container start (`scripts/migrate.mjs`) and refuses to start if one fails; `npm run db:migrate` does the same thing locally.
 
 ## Environment
 
