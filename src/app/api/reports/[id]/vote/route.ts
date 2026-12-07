@@ -5,7 +5,12 @@ import { eq, and, count } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
 import { isUuid, isFingerprint, readJsonObject } from "@/lib/validation";
 import { effectiveStatus, isReportExpired } from "@/lib/report-status";
-import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
+import {
+  getClientIp,
+  rateLimit,
+  rateLimitRelease,
+  tooManyRequests,
+} from "@/lib/rate-limit";
 
 // Fingerprints are chosen by the client, so they cannot be the only limit.
 // One address gets one vote per report per day. A vote weighs 1 / (1 + hours),
@@ -84,28 +89,43 @@ export async function POST(
   }
 
   const ip = getClientIp(request);
-  const limited =
-    rateLimit(`vote:${ip}`, VOTES_PER_IP_PER_MINUTE, 60 * 1000) ??
-    rateLimit(
-      `vote:${ip}:${id}`,
-      VOTES_PER_IP_PER_REPORT,
-      VOTES_PER_IP_PER_REPORT_WINDOW_MS
+  const tooFast = rateLimit(`vote:${ip}`, VOTES_PER_IP_PER_MINUTE, 60 * 1000);
+  if (tooFast) return tooManyRequests(tooFast);
+
+  const perReportKey = `vote:${ip}:${id}`;
+  const alreadyVoted = rateLimit(
+    perReportKey,
+    VOTES_PER_IP_PER_REPORT,
+    VOTES_PER_IP_PER_REPORT_WINDOW_MS
+  );
+  if (alreadyVoted) {
+    return NextResponse.json(
+      { error: "A vote from this network was already counted", code: "network_voted" },
+      { status: 429, headers: { "Retry-After": String(alreadyVoted) } }
     );
-  if (limited) return tooManyRequests(limited);
+  }
 
   // Create vote. The unique index settles concurrent duplicates that both
   // passed the check above.
-  const inserted = await db
-    .insert(votes)
-    .values({
-      reportId: id,
-      voteType: vote_type,
-      voterFingerprint: voter_fingerprint,
-    })
-    .onConflictDoNothing()
-    .returning({ id: votes.id });
+  // The address only spends its vote when a row is actually stored.
+  let inserted: { id: string }[];
+  try {
+    inserted = await db
+      .insert(votes)
+      .values({
+        reportId: id,
+        voteType: vote_type,
+        voterFingerprint: voter_fingerprint,
+      })
+      .onConflictDoNothing()
+      .returning({ id: votes.id });
+  } catch (error) {
+    rateLimitRelease(perReportKey);
+    throw error;
+  }
 
   if (inserted.length === 0) {
+    rateLimitRelease(perReportKey);
     return NextResponse.json(
       { error: "You have already voted on this report" },
       { status: 409 }

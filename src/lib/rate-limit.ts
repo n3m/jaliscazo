@@ -32,11 +32,14 @@ function prune(now: number) {
   for (const [key, bucket] of state.buckets) {
     if (bucket.resetAt <= now) state.buckets.delete(key);
   }
-  // Still full of live buckets: drop the oldest entries to stay bounded.
+  // Still full of live buckets: drop the tenth that expires soonest. That
+  // keeps the long-lived buckets (votes, logins) and leaves headroom, so the
+  // map is not rescanned on every call.
   if (state.buckets.size >= MAX_BUCKETS) {
-    let excess = state.buckets.size - MAX_BUCKETS + 1;
-    for (const key of state.buckets.keys()) {
-      if (excess-- <= 0) break;
+    const bySoonest = [...state.buckets.entries()].sort(
+      (a, b) => a[1].resetAt - b[1].resetAt
+    );
+    for (const [key] of bySoonest.slice(0, Math.ceil(MAX_BUCKETS / 10))) {
       state.buckets.delete(key);
     }
   }
@@ -64,6 +67,12 @@ export function rateLimit(
   }
   bucket.count += 1;
   return null;
+}
+
+/** Gives back one hit, for a request that was counted but then did not go through. */
+export function rateLimitRelease(key: string): void {
+  const bucket = state.buckets.get(key);
+  if (bucket && bucket.count > 0) bucket.count -= 1;
 }
 
 export function tooManyRequests(retryAfterSeconds: number): NextResponse {
@@ -102,7 +111,11 @@ export function getClientIp(request: Request): string {
 
 /** Groups IPv6 addresses by /64, since one client usually owns the whole prefix. */
 function normalizeIp(ip: string): string {
-  const lower = ip.toLowerCase();
+  let lower = ip.toLowerCase();
+  // Some proxies append the source port: "1.2.3.4:5678" or "[2001:db8::1]:5678"
+  const bracketed = lower.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) lower = bracketed[1];
+  else if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(lower)) lower = lower.split(":")[0];
   if (!lower.includes(":")) return lower;
   if (lower.startsWith("::ffff:") && lower.includes(".")) return lower.slice(7);
 

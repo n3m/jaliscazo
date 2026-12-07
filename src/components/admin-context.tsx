@@ -6,12 +6,15 @@ interface AdminContextValue {
   isAdmin: boolean;
   login: (password: string) => Promise<boolean>;
   logout: () => void;
+  /** Call when an admin request returns 401: the session ended on the server. */
+  sessionExpired: () => void;
 }
 
 const AdminContext = createContext<AdminContextValue>({
   isAdmin: false,
   login: async () => false,
   logout: () => {},
+  sessionExpired: () => {},
 });
 
 export function useAdmin() {
@@ -58,8 +61,10 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     fetch("/api/admin/auth", { method: "DELETE" }).catch(() => {});
   }, []);
 
+  const sessionExpired = useCallback(() => setIsAdmin(false), []);
+
   return (
-    <AdminContext.Provider value={{ isAdmin, login, logout }}>
+    <AdminContext.Provider value={{ isAdmin, login, logout, sessionExpired }}>
       {children}
     </AdminContext.Provider>
   );

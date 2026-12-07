@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
 
   if (swLat && swLng && neLat && neLng) {
     // Bounds reach a numeric column: reject non-numbers instead of a DB error
-    if (![swLat, swLng, neLat, neLng].every((v) => Number.isFinite(Number(v)))) {
+    if (![swLat, swLng, neLat, neLng].every((v) => /^-?\d{1,3}(\.\d{1,10})?$/.test(v))) {
       return NextResponse.json({ error: "Invalid bounds" }, { status: 400 });
     }
     conditions.push(gte(reports.latitude, swLat));
@@ -194,13 +194,10 @@ export async function POST(request: NextRequest) {
     creator_fingerprint = body.creator_fingerprint;
   }
 
-  // Generous per-address limit (mobile carriers share addresses between many
-  // users), tighter per fingerprint.
-  const limited =
-    rateLimit(`report:${getClientIp(request)}`, 20, 10 * 60 * 1000) ??
-    (creator_fingerprint
-      ? rateLimit(`report-fp:${creator_fingerprint}`, 5, 10 * 60 * 1000)
-      : null);
+  // Per address only, and generous: mobile carriers share addresses between
+  // many users. Fingerprints are not limited on their own because they are
+  // neither unique per device nor required.
+  const limited = rateLimit(`report:${getClientIp(request)}`, 20, 10 * 60 * 1000);
   if (limited) return tooManyRequests(limited);
 
   const [report] = await db

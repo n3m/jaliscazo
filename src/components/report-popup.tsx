@@ -52,7 +52,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
   const [hasVoted, setHasVoted] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
-  const { isAdmin } = useAdmin();
+  const { isAdmin, sessionExpired } = useAdmin();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -190,7 +190,12 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           setHasVoted(true);
           onVoteSuccess(updated);
         } else if (res.status === 429) {
-          setVoteError("Ya se registró un voto desde tu red para este reporte.");
+          const body = await res.json().catch(() => null);
+          setVoteError(
+            body?.code === "network_voted"
+              ? "Ya se registró un voto desde tu red para este reporte."
+              : "Demasiados votos. Espera un minuto e intenta de nuevo."
+          );
         } else {
           setVoteError("Error al votar");
         }
@@ -213,6 +218,9 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
       if (res.ok) {
         onReportDeleted?.(report.id);
         handleClose();
+      } else if (res.status === 401) {
+        sessionExpired();
+        setAdminError("La sesión de admin expiró. Inicia sesión de nuevo.");
       } else {
         setAdminError("Error al eliminar");
       }
@@ -221,7 +229,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, onReportDeleted, handleClose]);
+  }, [report.id, onReportDeleted, handleClose, sessionExpired]);
 
   const handleSaveEdit = useCallback(async () => {
     setSaving(true);
@@ -243,6 +251,10 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         const updated = await res.json();
         onReportUpdated?.(updated);
         setEditing(false);
+      } else if (res.status === 401) {
+        sessionExpired();
+        setEditing(false);
+        setAdminError("La sesión de admin expiró. Inicia sesión de nuevo.");
       } else {
         setAdminError("Error al guardar");
       }
@@ -251,7 +263,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
     } finally {
       setSaving(false);
     }
-  }, [report.id, editForm, onReportUpdated]);
+  }, [report.id, editForm, onReportUpdated, sessionExpired]);
 
   const handleSendMessage = useCallback(async () => {
     if (!chatInput.trim() || sendingMessage || chatCooldown > 0) return;
@@ -297,21 +309,21 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
         );
         if (res.ok) {
           setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+        } else if (res.status === 401) {
+          sessionExpired();
         }
       } catch {
         // silent
       }
     },
-    [report.id]
+    [report.id, sessionExpired]
   );
 
   const handleAddSource = useCallback(async () => {
     if (!sourceInput.trim() || addingSource) return;
     setSourceError(null);
 
-    try {
-      new URL(sourceInput.trim());
-    } catch {
+    if (!parseHttpUrl(sourceInput)) {
       setSourceError("URL no válida");
       return;
     }
