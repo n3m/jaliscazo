@@ -22,6 +22,7 @@ export function ReportForm({
   const [sourceUrl, setSourceUrl] = useState("");
   const [address, setAddress] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -56,6 +57,7 @@ export function ReportForm({
   const handleSubmit = async () => {
     if (!type) return;
     setSubmitting(true);
+    setError(null);
 
     try {
       // Accept links typed without a scheme (e.g. "x.com/...")
@@ -80,9 +82,13 @@ export function ReportForm({
         const report = await res.json();
         setVisible(false);
         setTimeout(() => onCreated(report), 200);
+      } else if (res.status === 429) {
+        setError("Demasiados reportes. Espera unos minutos e intenta de nuevo.");
+      } else {
+        setError("No se pudo enviar el reporte. Intenta de nuevo.");
       }
     } catch {
-      // Silently fail
+      setError("No se pudo enviar el reporte. Revisa tu conexión.");
     } finally {
       setSubmitting(false);
     }
@@ -310,6 +316,12 @@ export function ReportForm({
               className="w-full bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-2 font-mono text-base text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-500"
             />
           </div>
+
+          {error && (
+            <p role="alert" className="font-mono text-sm text-red-600 dark:text-red-400 mb-3">
+              {error}
+            </p>
+          )}
 
           {/* Submit */}
           <button

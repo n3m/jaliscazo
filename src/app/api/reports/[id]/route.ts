@@ -5,6 +5,7 @@ import { reports, votes, messages, sources } from "@/db/schema";
 import { eq, count } from "drizzle-orm";
 import { verifyAdmin } from "@/lib/admin";
 import { computeScore } from "@/lib/scoring";
+import { effectiveStatus } from "@/lib/report-status";
 import {
   isUuid,
   parseHttpUrl,
@@ -127,7 +128,7 @@ export async function PATCH(
     .from(votes)
     .where(eq(votes.reportId, id));
 
-  const { score } = computeScore(
+  const { score, status: computedStatus } = computeScore(
     reportVotes.map((v) => ({ voteType: v.voteType, createdAt: v.createdAt }))
   );
 
@@ -151,7 +152,7 @@ export async function PATCH(
     longitude: parseFloat(updatedReport.longitude),
     description: updatedReport.description,
     sourceUrl: updatedReport.sourceUrl,
-    status: updatedReport.status,
+    status: effectiveStatus(updatedReport, computedStatus),
     createdAt: updatedReport.createdAt.toISOString(),
     lastActivityAt: updatedReport.lastActivityAt.toISOString(),
     score,

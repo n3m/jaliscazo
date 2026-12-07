@@ -8,6 +8,8 @@ import {
   parseHttpUrl,
   readJsonObject,
 } from "@/lib/validation";
+import { isReportExpired } from "@/lib/report-status";
+import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 export async function GET(
   request: NextRequest,
@@ -83,12 +85,15 @@ export async function POST(
     return NextResponse.json({ error: "Report not found" }, { status: 404 });
   }
 
-  if (report.status === "expired") {
+  if (isReportExpired(report)) {
     return NextResponse.json(
       { error: "Cannot add sources to expired reports" },
       { status: 400 }
     );
   }
+
+  const limited = rateLimit(`src:${getClientIp(request)}`, 20, 10 * 60 * 1000);
+  if (limited) return tooManyRequests(limited);
 
   // Insert the source
   const [source] = await db

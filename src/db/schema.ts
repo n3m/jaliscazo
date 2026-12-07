@@ -6,6 +6,7 @@ import {
   text,
   integer,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const reportTypeEnum = pgEnum("report_type", [
@@ -55,7 +56,13 @@ export const votes = pgTable("votes", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (table) => [
+  // One vote per fingerprint per report, enforced by the database
+  uniqueIndex("votes_report_fingerprint_unique").on(
+    table.reportId,
+    table.voterFingerprint
+  ),
+]);
 
 export const messages = pgTable("messages", {
   id: uuid("id").defaultRandom().primaryKey(),

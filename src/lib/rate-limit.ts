@@ -1,0 +1,109 @@
+// In-memory rate limiting, per process.
+//
+// State lives only in memory on purpose: client IPs are never written to the
+// database or to logs. Counters reset when the server restarts, and they are
+// not shared between instances.
+import { NextResponse } from "next/server";
+
+interface Bucket {
+  count: number;
+  resetAt: number;
+}
+
+const MAX_BUCKETS = 100_000;
+const PRUNE_INTERVAL_MS = 60_000;
+
+const globalStore = globalThis as typeof globalThis & {
+  __jaliscazoRateLimit?: { buckets: Map<string, Bucket>; lastPrune: number };
+};
+const state = (globalStore.__jaliscazoRateLimit ??= {
+  buckets: new Map<string, Bucket>(),
+  lastPrune: 0,
+});
+
+function prune(now: number) {
+  if (
+    now - state.lastPrune < PRUNE_INTERVAL_MS &&
+    state.buckets.size < MAX_BUCKETS
+  ) {
+    return;
+  }
+  state.lastPrune = now;
+  for (const [key, bucket] of state.buckets) {
+    if (bucket.resetAt <= now) state.buckets.delete(key);
+  }
+  // Still full of live buckets: drop the oldest entries to stay bounded.
+  if (state.buckets.size >= MAX_BUCKETS) {
+    let excess = state.buckets.size - MAX_BUCKETS + 1;
+    for (const key of state.buckets.keys()) {
+      if (excess-- <= 0) break;
+      state.buckets.delete(key);
+    }
+  }
+}
+
+/**
+ * Counts one hit against `key`. Returns null when the hit is allowed, or the
+ * number of seconds to wait when the limit is already used up.
+ */
+export function rateLimit(
+  key: string,
+  limit: number,
+  windowMs: number
+): number | null {
+  const now = Date.now();
+  prune(now);
+
+  const bucket = state.buckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    state.buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return null;
+  }
+  if (bucket.count >= limit) {
+    return Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  }
+  bucket.count += 1;
+  return null;
+}
+
+export function tooManyRequests(retryAfterSeconds: number): NextResponse {
+  return NextResponse.json(
+    { error: "Too many requests" },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
+  );
+}
+
+/**
+ * Client address as seen by the reverse proxy.
+ *
+ * X-Forwarded-For is a list that each proxy appends to, and a client can send
+ * its own value, so only the entries added by our own proxies can be trusted.
+ * TRUSTED_PROXY_HOPS is the number of proxies in front of the app (default 1):
+ * the client is the entry that many positions from the right.
+ */
+export function getClientIp(request: Request): string {
+  const hops = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS) || 1);
+  const forwarded = (request.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const ip = forwarded[forwarded.length - hops] ?? forwarded[0];
+  if (!ip) return "unknown";
+  return normalizeIp(ip);
+}
+
+/** Groups IPv6 addresses by /64, since one client usually owns the whole prefix. */
+function normalizeIp(ip: string): string {
+  const lower = ip.toLowerCase();
+  if (!lower.includes(":")) return lower;
+  if (lower.startsWith("::ffff:") && lower.includes(".")) return lower.slice(7);
+
+  const [head, tail = ""] = lower.split("::");
+  const headParts = head ? head.split(":") : [];
+  const tailParts = tail ? tail.split(":") : [];
+  const fill = lower.includes("::")
+    ? Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill("0")
+    : [];
+  return [...headParts, ...fill, ...tailParts].slice(0, 4).join(":") + "::/64";
+}

@@ -8,6 +8,8 @@ import {
   readJsonObject,
   MAX_MESSAGE_LENGTH,
 } from "@/lib/validation";
+import { isReportExpired } from "@/lib/report-status";
+import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 export async function GET(
   request: NextRequest,
@@ -103,12 +105,16 @@ export async function POST(
     return NextResponse.json({ error: "Report not found" }, { status: 404 });
   }
 
-  if (report.status === "expired") {
+  if (isReportExpired(report)) {
     return NextResponse.json(
       { error: "Cannot send messages on expired reports" },
       { status: 400 }
     );
   }
+
+  // Per-address limit: the fingerprint below is chosen by the client
+  const limited = rateLimit(`msg:${getClientIp(request)}`, 20, 60 * 1000);
+  if (limited) return tooManyRequests(limited);
 
   // Rate limit: check if sender sent a message in last 30s for this report
   const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);

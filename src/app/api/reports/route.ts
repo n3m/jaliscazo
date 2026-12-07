@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { reports, votes, messages, sources } from "@/db/schema";
-import { eq, and, ne, gte, lte, sql, count } from "drizzle-orm";
+import { and, gte, lte, desc, inArray, count } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
 import {
   isFingerprint,
@@ -11,6 +11,8 @@ import {
   readJsonObject,
   MAX_DESCRIPTION_LENGTH,
 } from "@/lib/validation";
+import { effectiveStatus } from "@/lib/report-status";
+import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 const REPORT_TYPES = [
   "armed_confrontation",
@@ -23,23 +25,18 @@ const REPORT_TYPES = [
 ] as const;
 type ReportType = (typeof REPORT_TYPES)[number];
 
-const EXPIRY_HOURS = 4;
+// Upper bound on one response. The newest activity wins when there are more.
+const MAX_REPORTS = 1000;
 
 export async function GET(request: NextRequest) {
+  const limited = rateLimit(`list:${getClientIp(request)}`, 600, 60 * 1000);
+  if (limited) return tooManyRequests(limited);
+
   const searchParams = request.nextUrl.searchParams;
   const swLat = searchParams.get("swLat");
   const swLng = searchParams.get("swLng");
   const neLat = searchParams.get("neLat");
   const neLng = searchParams.get("neLng");
-
-  // Expire old reports
-  const expiryTime = new Date(Date.now() - EXPIRY_HOURS * 60 * 60 * 1000);
-  await db
-    .update(reports)
-    .set({ status: "expired" })
-    .where(
-      and(ne(reports.status, "expired"), lte(reports.lastActivityAt, expiryTime))
-    );
 
   // Build conditions
   const conditions = [];
@@ -55,71 +52,73 @@ export async function GET(request: NextRequest) {
     conditions.push(lte(reports.longitude, neLng));
   }
 
+  // This handler only reads. Expiry and vote-based status are derived per
+  // report (see effectiveStatus) instead of being written back on every poll.
   const allReports = await db
     .select()
     .from(reports)
-    .where(conditions.length > 0 ? and(...conditions) : undefined);
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(reports.lastActivityAt))
+    .limit(MAX_REPORTS);
 
-  // For each report, get votes and compute score
-  const result = await Promise.all(
-    allReports.map(async (report) => {
-      const reportVotes = await db
-        .select()
-        .from(votes)
-        .where(eq(votes.reportId, report.id));
+  if (allReports.length === 0) {
+    return NextResponse.json([]);
+  }
 
-      const { score, status } = computeScore(
-        reportVotes.map((v) => ({
-          voteType: v.voteType,
-          createdAt: v.createdAt,
-        }))
-      );
+  // One query per table for the whole page, instead of three per report
+  const ids = allReports.map((r) => r.id);
+  const [allVotes, messageCounts, sourceCounts] = await Promise.all([
+    db
+      .select({
+        reportId: votes.reportId,
+        voteType: votes.voteType,
+        createdAt: votes.createdAt,
+      })
+      .from(votes)
+      .where(inArray(votes.reportId, ids)),
+    db
+      .select({ reportId: messages.reportId, count: count() })
+      .from(messages)
+      .where(inArray(messages.reportId, ids))
+      .groupBy(messages.reportId),
+    db
+      .select({ reportId: sources.reportId, count: count() })
+      .from(sources)
+      .where(inArray(sources.reportId, ids))
+      .groupBy(sources.reportId),
+  ]);
 
-      // Update status in DB if it changed (skip admin-locked reports)
-      if (status !== report.status && report.status !== "expired" && !report.adminLockedAt) {
-        await db
-          .update(reports)
-          .set({ status })
-          .where(eq(reports.id, report.id));
-      }
+  const votesByReport = new Map<string, typeof allVotes>();
+  for (const vote of allVotes) {
+    const list = votesByReport.get(vote.reportId);
+    if (list) list.push(vote);
+    else votesByReport.set(vote.reportId, [vote]);
+  }
+  const messageCountByReport = new Map(messageCounts.map((r) => [r.reportId, r.count]));
+  const sourceCountByReport = new Map(sourceCounts.map((r) => [r.reportId, r.count]));
 
-      const effectiveStatus = report.adminLockedAt ? report.status : status;
+  const now = Date.now();
+  const result = allReports.map((report) => {
+    const reportVotes = votesByReport.get(report.id) ?? [];
+    const { score, status } = computeScore(reportVotes);
 
-      const confirmCount = reportVotes.filter(
-        (v) => v.voteType === "confirm"
-      ).length;
-      const denyCount = reportVotes.filter(
-        (v) => v.voteType === "deny"
-      ).length;
-
-      const [{ count: msgCount }] = await db
-        .select({ count: count() })
-        .from(messages)
-        .where(eq(messages.reportId, report.id));
-
-      const [{ count: srcCount }] = await db
-        .select({ count: count() })
-        .from(sources)
-        .where(eq(sources.reportId, report.id));
-
-      return {
-        id: report.id,
-        type: report.type,
-        latitude: parseFloat(report.latitude),
-        longitude: parseFloat(report.longitude),
-        description: report.description,
-        sourceUrl: report.sourceUrl,
-        status: effectiveStatus,
-        createdAt: report.createdAt.toISOString(),
-        lastActivityAt: report.lastActivityAt.toISOString(),
-        score,
-        confirmCount,
-        denyCount,
-        messageCount: msgCount,
-        sourceCount: srcCount,
-      };
-    })
-  );
+    return {
+      id: report.id,
+      type: report.type,
+      latitude: parseFloat(report.latitude),
+      longitude: parseFloat(report.longitude),
+      description: report.description,
+      sourceUrl: report.sourceUrl,
+      status: effectiveStatus(report, status, now),
+      createdAt: report.createdAt.toISOString(),
+      lastActivityAt: report.lastActivityAt.toISOString(),
+      score,
+      confirmCount: reportVotes.filter((v) => v.voteType === "confirm").length,
+      denyCount: reportVotes.filter((v) => v.voteType === "deny").length,
+      messageCount: messageCountByReport.get(report.id) ?? 0,
+      sourceCount: sourceCountByReport.get(report.id) ?? 0,
+    };
+  });
 
   return NextResponse.json(result);
 }
@@ -182,6 +181,15 @@ export async function POST(request: NextRequest) {
     }
     creator_fingerprint = body.creator_fingerprint;
   }
+
+  // Generous per-address limit (mobile carriers share addresses between many
+  // users), tighter per fingerprint.
+  const limited =
+    rateLimit(`report:${getClientIp(request)}`, 20, 10 * 60 * 1000) ??
+    (creator_fingerprint
+      ? rateLimit(`report-fp:${creator_fingerprint}`, 5, 10 * 60 * 1000)
+      : null);
+  if (limited) return tooManyRequests(limited);
 
   const [report] = await db
     .insert(reports)
