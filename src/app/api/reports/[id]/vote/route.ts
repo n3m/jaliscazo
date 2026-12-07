@@ -8,10 +8,13 @@ import { effectiveStatus, isReportExpired } from "@/lib/report-status";
 import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 // Fingerprints are chosen by the client, so they cannot be the only limit.
-// Two fresh votes are not enough to reach the 2.0 score threshold on their
-// own, so one address cannot confirm or deny a report within a window.
-const VOTES_PER_IP_PER_REPORT = 2;
-const VOTES_PER_IP_PER_REPORT_WINDOW_MS = 4 * 60 * 60 * 1000;
+// One address gets one vote per report per day. A vote weighs 1 / (1 + hours),
+// so day-old votes weigh 0.04 or less: one address returning daily cannot add
+// up to the 2.0 threshold, and changing a status takes votes from several
+// networks. The cost is that people sharing one address (same Wi-Fi) share
+// that one vote.
+const VOTES_PER_IP_PER_REPORT = 1;
+const VOTES_PER_IP_PER_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const VOTES_PER_IP_PER_MINUTE = 30;
 
 export async function POST(

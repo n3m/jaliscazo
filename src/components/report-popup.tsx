@@ -190,7 +190,7 @@ export function ReportPopup({ report, onClose, onVoteSuccess, onReportDeleted, o
           setHasVoted(true);
           onVoteSuccess(updated);
         } else if (res.status === 429) {
-          setVoteError("Demasiados votos desde tu red. Intenta más tarde.");
+          setVoteError("Ya se registró un voto desde tu red para este reporte.");
         } else {
           setVoteError("Error al votar");
         }

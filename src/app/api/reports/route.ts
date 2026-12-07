@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { reports, votes, messages, sources } from "@/db/schema";
-import { and, gte, lte, desc, inArray, count } from "drizzle-orm";
+import { and, gte, lte, desc, inArray, count, sql } from "drizzle-orm";
 import { computeScore } from "@/lib/scoring";
 import {
   isFingerprint,
@@ -11,7 +11,7 @@ import {
   readJsonObject,
   MAX_DESCRIPTION_LENGTH,
 } from "@/lib/validation";
-import { effectiveStatus } from "@/lib/report-status";
+import { effectiveStatus, EXPIRY_HOURS } from "@/lib/report-status";
 import { getClientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 const REPORT_TYPES = [
@@ -25,7 +25,8 @@ const REPORT_TYPES = [
 ] as const;
 type ReportType = (typeof REPORT_TYPES)[number];
 
-// Upper bound on one response. The newest activity wins when there are more.
+// Upper bound on one response. Active reports come first, so only expired
+// history is dropped when there are more; X-Reports-Truncated tells the client.
 const MAX_REPORTS = 1000;
 
 export async function GET(request: NextRequest) {
@@ -58,8 +59,16 @@ export async function GET(request: NextRequest) {
     .select()
     .from(reports)
     .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(reports.lastActivityAt))
-    .limit(MAX_REPORTS);
+    .orderBy(
+      desc(
+        sql`(${reports.status} <> 'expired' and ${reports.lastActivityAt} > now() - make_interval(hours => ${EXPIRY_HOURS}))`
+      ),
+      desc(reports.lastActivityAt)
+    )
+    .limit(MAX_REPORTS + 1);
+
+  const truncated = allReports.length > MAX_REPORTS;
+  if (truncated) allReports.length = MAX_REPORTS;
 
   if (allReports.length === 0) {
     return NextResponse.json([]);
@@ -120,7 +129,10 @@ export async function GET(request: NextRequest) {
     };
   });
 
-  return NextResponse.json(result);
+  return NextResponse.json(
+    result,
+    truncated ? { headers: { "X-Reports-Truncated": "true" } } : undefined
+  );
 }
 
 export async function POST(request: NextRequest) {

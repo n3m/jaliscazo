@@ -88,7 +88,14 @@ export function getClientIp(request: Request): string {
     .map((part) => part.trim())
     .filter(Boolean);
 
-  const ip = forwarded[forwarded.length - hops] ?? forwarded[0];
+  // With fewer entries than hops, every entry was written by one of our own
+  // proxies, so the leftmost one is the best trusted observation. Clamping
+  // also means a client-supplied entry is never picked over a proxy's.
+  const ip = forwarded[Math.max(0, forwarded.length - hops)];
+
+  // No proxy header at all (direct connection, e.g. local development): the
+  // connection address is not available here, so all such callers share one
+  // bucket. That fails closed: limits get stricter, never looser.
   if (!ip) return "unknown";
   return normalizeIp(ip);
 }
